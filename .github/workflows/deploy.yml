@@ -79,6 +79,28 @@ jobs:
               ! git diff --quiet "$OLD_COMMIT^{tree}" "$NEW_TREE" -- "$@"
             }
 
+            # Let PHP-FPM (www-data) write to the runtime dirs. laravel.log is created here
+            # so a root artisan command can never be the one that creates it.
+            # (storage/app is skipped: it holds private keys with strict modes)
+            fix_permissions() {
+              local dirs="storage/framework storage/logs bootstrap/cache"
+              sudo -n touch storage/logs/laravel.log
+              sudo -n chown -R www-data:www-data $dirs
+              sudo -n chmod -R ug+rwX $dirs
+              # Files root creates later stay writable for www-data too (needs the "acl" package)
+              if command -v setfacl >/dev/null; then
+                sudo -n setfacl -R -d -m u:www-data:rwX $dirs || echo "WARNING: could not set default ACLs"
+              fi
+            }
+
+            # Runs on success AND failure: site back up, permissions repaired
+            MAINTENANCE=false
+            finish() {
+              if [ "$MAINTENANCE" = true ]; then php artisan up || true; fi
+              fix_permissions || true
+            }
+            trap finish EXIT
+
             DEPS=false
             MIGRATIONS=false
             if changed composer.json composer.lock || [ ! -f vendor/autoload.php ]; then DEPS=true; fi
@@ -92,7 +114,7 @@ jobs:
             # --------------------------------------------------
             if { [ "$DEPS" = true ] || [ "$MIGRATIONS" = true ]; } && [ -f vendor/autoload.php ]; then
               echo "Dependencies or migrations changed - entering maintenance mode"
-              trap 'php artisan up' EXIT
+              MAINTENANCE=true
               php artisan down --retry=15
             fi
 
@@ -130,11 +152,9 @@ jobs:
             php artisan optimize
 
             # --------------------------------------------------
-            # 7. Permissions - only dirs artisan just wrote to
-            #    (storage/app is skipped: it holds private keys with strict modes)
+            # 7. Permissions - before the site serves the new code
             # --------------------------------------------------
-            sudo -n chown -R www-data:www-data storage/framework storage/logs bootstrap/cache
-            sudo -n chmod -R ug+rwX storage/framework storage/logs bootstrap/cache
+            fix_permissions
 
             # --------------------------------------------------
             # 8. Graceful reload - required, OPcache runs with validate_timestamps=0.
@@ -145,7 +165,7 @@ jobs:
             if [ -f storage/framework/down ]; then
               php artisan up
             fi
-            trap - EXIT
+            MAINTENANCE=false
 
             # --------------------------------------------------
             # 9. Health check, then record the successful deploy
