@@ -4,10 +4,12 @@ on:
   push:
     branches:
       - main
-    # The repository also holds documents and the test dashboard - only the app is deployed
-    paths:
-      - 'livern-web/**'
-      - '.github/workflows/deploy.yml'
+    # The Laravel app is the repository root - skip pushes that only touch non-runtime files
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'tests/**'
+      - '.claude/**'
   workflow_dispatch:
 
 # Never run two deploys against the VPS at the same time
@@ -43,7 +45,6 @@ jobs:
             set -euo pipefail
 
             APP_DIR=/var/www/livern.nisalwickramasinghe.site
-            SUBDIR=livern-web          # app folder inside the repository
             PHP_FPM=php8.3-fpm
             STAMP=.git/deployed_commit
 
@@ -67,14 +68,15 @@ jobs:
               "https://x-access-token:${GH_TOKEN}@github.com/$REPO.git" \
               +main:refs/remotes/origin/main
             NEW_COMMIT=$(git rev-parse refs/remotes/origin/main)
-            NEW_TREE=$(git rev-parse "$NEW_COMMIT:$SUBDIR")
+            NEW_TREE=$(git rev-parse "$NEW_COMMIT^{tree}")
 
             echo "Deploying ${OLD_COMMIT:0:7} -> ${NEW_COMMIT:0:7}"
 
             # True if app paths changed since last deploy (or no valid previous deploy)
             changed() {
-              git rev-parse --quiet --verify "$OLD_COMMIT:$SUBDIR" >/dev/null 2>&1 || return 0
-              ! git diff --quiet "$OLD_COMMIT:$SUBDIR" "$NEW_TREE" -- "$@"
+              [ -n "$OLD_COMMIT" ] || return 0
+              git rev-parse --quiet --verify "$OLD_COMMIT^{tree}" >/dev/null 2>&1 || return 0
+              ! git diff --quiet "$OLD_COMMIT^{tree}" "$NEW_TREE" -- "$@"
             }
 
             DEPS=false
@@ -95,7 +97,7 @@ jobs:
             fi
 
             # --------------------------------------------------
-            # 3. Put the contents of livern-web/ directly in APP_DIR.
+            # 3. Put the repository contents directly in APP_DIR.
             #    Files deleted in git are removed; .env, vendor and uploads are kept.
             # --------------------------------------------------
             [ -f .git/index ] || git read-tree "$NEW_TREE"
