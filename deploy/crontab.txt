@@ -1,0 +1,3 @@
+# LIVERN scheduler (alerts and Nami sync every minute, daily summaries, token cleanup) and nightly backup
+* * * * * cd /var/www/livern && php artisan schedule:run >> /dev/null 2>&1
+30 2 * * * bash /var/www/livern/deploy/backup.sh >> /var/www/livern/storage/logs/backup.log 2>&1
