@@ -35,6 +35,9 @@ class InsightsService
 
     private const REST_WINDOW_END_HOUR = 12;
 
+    /** The same door change stored twice (sync and webhook) lands within this many seconds. */
+    private const DOOR_REPEAT_SECONDS = 120;
+
     private const EVENT_TYPES = [HouseholdEvent::MOTION, 'motion_end', 'sensing_state', HouseholdEvent::DOOR_OPEN, HouseholdEvent::DOOR_CLOSED];
 
     public function __construct(private readonly DeviceOverviewService $overview) {}
@@ -94,6 +97,8 @@ class InsightsService
                 'has_sensing' => $data['has_sensing'],
             ],
             'lanes' => $lanes,
+            'door_history' => $this->doorHistoryRows($data['door_history'], $start, $household),
+            'door_history_since' => $data['door_history_since'] !== null ? $this->iso($data['door_history_since'], $household) : null,
             'ticks' => array_map(fn ($h) => ['left' => round($h / 24 * 100, 3), 'label' => sprintf('%02d', $h)], range(0, 23)),
             'now_left' => $until < $end ? round(($now - $start) / 86400 * 100, 3) : null,
             'rest' => $this->rest($household, $date, $now),
@@ -385,6 +390,8 @@ class InsightsService
             'has_sensing' => $sensing !== [],
             'door_openings' => array_sum(array_map(fn ($l) => count(array_filter($l['opens'], fn ($t) => $t >= $from && $t < $to)), $lanes)),
             'door_opens' => array_merge(...array_values(array_map(fn ($l) => $l['opens'], $lanes)) ?: [[]]),
+            'door_history' => $merge($lanes, 'history'),
+            'door_history_since' => collect($lanes)->where('kind', 'door')->min('recorded_since'),
         ];
     }
 
@@ -396,7 +403,7 @@ class InsightsService
             'kind' => $kind, 'name' => $name, 'sub' => $sub, 'device_id' => $deviceId,
             'motion' => $motion,
             'still' => $this->overview->stillIntervals($events, $from, $to),
-            'open' => [], 'opens' => [],
+            'open' => [], 'opens' => [], 'history' => [],
         ];
     }
 
@@ -422,7 +429,81 @@ class InsightsService
             'nodata' => $recordedSince > $from ? [['a' => $from, 'b' => min($to, $recordedSince)]] : [],
             'open' => $this->clipAll($open, $from, $to),
             'opens' => $events->where('event_type', HouseholdEvent::DOOR_OPEN)->map(fn ($e) => $e->occurred_at->getTimestamp())->values()->all(),
+            'history' => $this->doorHistory($device, $events, $from, $to, $loadUntil),
+            'recorded_since' => $recordedSince,
         ];
+    }
+
+    /**
+     * Each recorded opening of one door that touches [$from, $to): when it opened, when it closed.
+     * A repeated open or close within DOOR_REPEAT_SECONDS is the same change seen twice (sync and webhook).
+     *
+     * @return list<array{device_id: int, door: string, opened: ?int, closed: ?int, open_now: bool, recorded_by: string}>
+     */
+    private function doorHistory(Device $device, Collection $events, int $from, int $to, int $loadUntil): array
+    {
+        $doorEvents = $events->filter(fn (HouseholdEvent $e) => in_array($e->event_type, [HouseholdEvent::DOOR_OPEN, HouseholdEvent::DOOR_CLOSED], true))->values();
+        $isOpenNow = ($device->state['open'] ?? null) === true;
+        $entry = fn (?int $opened, ?int $closed, HouseholdEvent $by) => [
+            'device_id' => $device->id, 'door' => $device->name ?: $device->external_id,
+            'opened' => $opened, 'closed' => $closed, 'open_now' => false,
+            'recorded_by' => $by->source === 'nami-push' ? 'webhook' : ($by->source === 'demo' ? 'demo' : 'sync'),
+        ];
+
+        $rows = [];
+        $pending = null;
+        $previous = null;
+        foreach ($doorEvents as $event) {
+            $t = $event->occurred_at->getTimestamp();
+            $repeat = $previous !== null && $previous->event_type === $event->event_type
+                && $t - $previous->occurred_at->getTimestamp() <= self::DOOR_REPEAT_SECONDS;
+            if (! $repeat) {
+                if ($event->event_type === HouseholdEvent::DOOR_OPEN) {
+                    if ($pending !== null) {
+                        $rows[] = $pending; // the close in between was not recorded
+                    }
+                    $pending = $entry($t, null, $event);
+                } elseif ($pending !== null) {
+                    $rows[] = ['closed' => $t] + $pending;
+                    $pending = null;
+                } else {
+                    $rows[] = $entry(null, $t, $event); // opened before the loaded history
+                }
+            }
+            $previous = $event;
+        }
+        if ($pending !== null) {
+            $rows[] = ['open_now' => $isOpenNow] + $pending;
+        }
+
+        return array_values(array_filter($rows, function (array $row) use ($from, $to, $loadUntil): bool {
+            $start = $row['opened'] ?? $row['closed'];
+            $end = $row['closed'] ?? ($row['open_now'] ? $loadUntil : $row['opened']);
+
+            return $start < $to && $end >= $from;
+        }));
+    }
+
+    /** Door history rows for display: local times, the date when it is not $dayStart's, and how long it stood open. */
+    private function doorHistoryRows(array $rows, int $dayStart, Household $household): array
+    {
+        usort($rows, fn ($x, $y) => ($x['opened'] ?? $x['closed']) <=> ($y['opened'] ?? $y['closed']));
+        $dayEnd = $dayStart + 86400;
+        $time = fn (?int $t) => $t === null ? null
+            : $this->local($t, $household)->format($t >= $dayStart && $t < $dayEnd ? 'H:i:s' : 'D j M H:i:s');
+
+        return array_map(fn (array $row) => [
+            'device_id' => $row['device_id'],
+            'door' => $row['door'],
+            'opened_at' => $row['opened'] !== null ? $this->iso($row['opened'], $household) : null,
+            'closed_at' => $row['closed'] !== null ? $this->iso($row['closed'], $household) : null,
+            'opened' => $time($row['opened']),
+            'closed' => $time($row['closed']),
+            'open_now' => $row['open_now'],
+            'duration_seconds' => $row['opened'] !== null && $row['closed'] !== null ? $row['closed'] - $row['opened'] : null,
+            'duration' => $row['opened'] !== null && $row['closed'] !== null ? $this->human($row['closed'] - $row['opened']) : null,
+            'recorded_by' => $row['recorded_by'],
+        ], $rows);
     }
 
     private function restWindow(CarbonImmutable $date): array

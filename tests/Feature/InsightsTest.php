@@ -130,6 +130,50 @@ class InsightsTest extends TestCase
         $this->assertCount(3, collect($day['lanes'][2]['segments'])->where('kind', 'open'));
     }
 
+    private function doorEvent(Device $door, string $type, string $at, string $source = 'state-change'): void
+    {
+        HouseholdEvent::create(['household_id' => $this->household->id, 'device_id' => $door->id, 'source' => $source,
+            'external_id' => uniqid('', true), 'event_type' => $type, 'occurred_at' => Carbon::parse($at, 'Europe/Oslo')->utc(),
+            'payload' => ['open' => $type === 'door_open']]);
+    }
+
+    public function test_door_history_lists_each_opening_of_the_day(): void
+    {
+        $door = Device::where('external_id', 'door-1')->first();
+        $this->doorEvent($door, 'door_open', '2026-11-29 23:50');           // crosses midnight
+        $this->doorEvent($door, 'door_closed', '2026-11-30 00:10');
+        $this->doorEvent($door, 'door_open', '2026-11-30 07:00', 'nami-push');
+        $this->doorEvent($door, 'door_open', '2026-11-30 07:00:40');        // same change seen again by the sync
+        $this->doorEvent($door, 'door_closed', '2026-11-30 07:03', 'nami-push');
+        $this->doorEvent($door, 'door_open', '2026-12-01 09:00');           // another day: not listed
+
+        $day = $this->service()->day($this->household, CarbonImmutable::parse('2026-11-30', 'Europe/Oslo'), Carbon::parse('2026-12-01 10:00', 'Europe/Oslo'));
+        $history = $day['door_history'];
+
+        $this->assertCount(2, $history);
+        $this->assertSame(['Front door', 'Sun 29 Nov 23:50:00', '00:10:00', '20 min', 'sync'],
+            [$history[0]['door'], $history[0]['opened'], $history[0]['closed'], $history[0]['duration'], $history[0]['recorded_by']]);
+        $this->assertSame(['07:00:00', '07:03:00', 180, 'webhook'],
+            [$history[1]['opened'], $history[1]['closed'], $history[1]['duration_seconds'], $history[1]['recorded_by']]);
+        $this->assertNotNull($day['door_history_since']);
+    }
+
+    public function test_door_history_shows_a_door_that_is_still_open(): void
+    {
+        $door = Device::where('external_id', 'door-1')->first();
+        $door->update(['state' => ['open' => true]]);
+        $this->doorEvent($door, 'door_open', '2026-11-30 09:15');
+
+        $history = $this->service()->day($this->household, CarbonImmutable::parse('2026-11-30', 'Europe/Oslo'), Carbon::parse('2026-11-30 10:00', 'Europe/Oslo'))['door_history'];
+
+        $this->assertCount(1, $history);
+        $this->assertTrue($history[0]['open_now']);
+        $this->assertNull($history[0]['closed']);
+
+        $this->actingAs($this->user)->get(route('households.show', ['household' => $this->household, 'date' => '2026-11-30']))
+            ->assertOk()->assertSee('Door history')->assertSee('09:15:00')->assertSee('Still open');
+    }
+
     public function test_empty_home_is_not_reported_as_a_long_rest(): void
     {
         $this->interval('2026-11-30 17:00', '2026-11-30 18:44');
@@ -208,7 +252,7 @@ class InsightsTest extends TestCase
         $token = $this->user->createToken('test')->plainTextToken;
         $url = "/api/v1/households/{$this->household->id}/insights";
 
-        $this->withToken($token)->getJson($url.'?date=2026-11-30')->assertOk()->assertJsonPath('rest.bed_time', '23:28')->assertJsonStructure(['activity', 'lanes', 'ticks', 'rest']);
+        $this->withToken($token)->getJson($url.'?date=2026-11-30')->assertOk()->assertJsonPath('rest.bed_time', '23:28')->assertJsonStructure(['activity', 'lanes', 'door_history', 'door_history_since', 'ticks', 'rest']);
         $this->withToken($token)->getJson($url.'?view=week-activity&date=2026-11-30')->assertOk()->assertJsonCount(7, 'days');
         $this->withToken($token)->getJson($url.'?view=week-rest&date=2026-11-30')->assertOk()->assertJsonCount(7, 'nights');
         $this->withToken($token)->getJson($url.'?view=overview')->assertOk()->assertJsonStructure(['today_activity', 'rest_average']);

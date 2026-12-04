@@ -64,8 +64,36 @@
                 @include('households.partials.insights-chart', ['lanes' => $lanes, 'ticks' => $insights['ticks'], 'nowLeft' => $insights['now_left'], 'chartLabel' => 'Activity on '.$insights['label']])
             @endif
         </div>
-        @if(collect($lanes)->contains('kind', 'door') && $act['door_openings'] === 0)
-            <p class="ins-note">Door history is recorded from Nami updates LIVERN receives (sync every 15 minutes, and instantly once the Nami webhook is registered). Openings between syncs may not appear yet.</p>
+        @if(collect($lanes)->contains('kind', 'door'))
+            @php
+                $doorHistory = $insights['door_history'] ?? [];
+                $doorSince = $insights['door_history_since'] ?? null;
+                $syncMinutes = max(1, (int) config('nami.sync_every_minutes', 1));
+            @endphp
+            <h3 class="ins-h">Door history</h3>
+            <div class="ins-panel">
+                @if($doorHistory === [])
+                    <div class="empty">No door openings recorded on this day.</div>
+                @else
+                    <div class="table-wrap">
+                        <table>
+                            <thead><tr><th>Door</th><th>Opened</th><th>Closed</th><th>Open for</th><th>Recorded by</th></tr></thead>
+                            <tbody>
+                            @foreach($doorHistory as $row)
+                                <tr>
+                                    <td><strong>{{ $row['door'] }}</strong></td>
+                                    <td>{{ $row['opened'] ?? 'Before recording' }}</td>
+                                    <td>@if($row['closed']){{ $row['closed'] }}@elseif($row['open_now'])<span class="badge warn">Still open</span>@else<span class="muted">Not recorded</span>@endif</td>
+                                    <td>{{ $row['duration'] ?? '–' }}</td>
+                                    <td class="muted">{{ ['webhook' => 'Nami webhook (instant)', 'sync' => 'LIVERN sync', 'demo' => 'Demo data'][$row['recorded_by']] ?? $row['recorded_by'] }}</td>
+                                </tr>
+                            @endforeach
+                            </tbody>
+                        </table>
+                    </div>
+                @endif
+            </div>
+            <p class="ins-note">Nami keeps no door history, so LIVERN saves every open and close it receives{{ $doorSince ? ' (recorded since '.\Carbon\Carbon::parse($doorSince)->format('j M Y H:i').')' : '' }}: instantly from the Nami webhook once it is registered, otherwise from the sync every {{ $syncMinutes === 1 ? 'minute' : $syncMinutes.' minutes' }}, which can miss a door that opens and closes between two syncs. Earlier days show "Not recorded yet".</p>
         @endif
 
         <h3 class="ins-h">Night-time rest</h3>
