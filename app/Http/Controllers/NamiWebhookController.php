@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Services\NamiKeysUnavailable;
 use App\Services\NamiPushService;
 use App\Services\NamiPushVerifier;
+use App\Services\NamiWebhookMonitor;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -21,10 +22,12 @@ use RuntimeException;
  */
 class NamiWebhookController extends Controller
 {
-    public function __invoke(Request $request, NamiPushVerifier $verifier, NamiPushService $push): JsonResponse
+    public function __invoke(Request $request, NamiPushVerifier $verifier, NamiPushService $push, NamiWebhookMonitor $monitor): JsonResponse
     {
         $body = $request->getContent();
         if (strlen($body) > 1_048_576) {
+            $monitor->recordRejection($request, 413, 'Webhook payload exceeds the 1 MiB limit.');
+
             return response()->json(['error' => 'Webhook payload exceeds the 1 MiB limit.'], 413);
         }
 
@@ -36,10 +39,12 @@ class NamiWebhookController extends Controller
             $claims = $verifier->verify($token);
         } catch (NamiKeysUnavailable $e) {
             Log::warning('Nami webhook: keys unavailable', ['error' => $e->getMessage()]);
+            $monitor->recordRejection($request, 503, $e->getMessage());
 
             return response()->json(['error' => $e->getMessage()], 503);
         } catch (RuntimeException $e) {
             Log::notice('Nami webhook rejected', ['error' => $e->getMessage()]);
+            $monitor->recordRejection($request, 401, $e->getMessage());
 
             return response()->json(['error' => $e->getMessage()], 401);
         }

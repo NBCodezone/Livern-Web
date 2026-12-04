@@ -7,6 +7,7 @@ use App\Models\Household;
 use App\Models\HouseholdEvent;
 use App\Models\NamiPlaceRegistration;
 use App\Models\User;
+use App\Services\NamiWebhookMonitor;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
@@ -14,9 +15,10 @@ use Illuminate\View\View;
 
 class AdminController extends Controller
 {
-    public function index(): View
+    public function index(NamiWebhookMonitor $webhookMonitor): View
     {
         return view('admin.index', [
+            'webhook' => $webhookMonitor->summary(),
             'householdCount' => Household::count(),
             'userCount' => User::count(),
             'eventCount' => HouseholdEvent::count(),

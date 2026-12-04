@@ -226,6 +226,22 @@ class NamiPushTest extends TestCase
         $this->assertSame(0, HouseholdEvent::count());
     }
 
+    public function test_operations_page_shows_webhook_deliveries_and_rejections(): void
+    {
+        $staff = User::factory()->create(['is_staff' => true]);
+        $this->actingAs($staff)->get(route('admin.index'))->assertOk()
+            ->assertSee('No verified deliveries yet');
+
+        $this->push($this->token('device_state', ['device_id' => 'dc3643fffeb2e6be', 'event_time_ms' => now()->getTimestampMs(), 'state' => ['open' => true]]))->assertOk();
+        $this->call('POST', route('api.nami.webhook'), [], [], [], ['CONTENT_TYPE' => 'text/plain', 'HTTP_USER_AGENT' => 'probe-bot/1.0'], 'not-a-jwt')->assertStatus(401);
+
+        $this->actingAs($staff)->get(route('admin.index'))->assertOk()
+            ->assertSee('Working: delivery in the last 24 h')
+            ->assertSee('recorded_door')
+            ->assertSee('Request body must be a compact signed JWT.')
+            ->assertSee('probe-bot/1.0');
+    }
+
     public function test_keys_that_cannot_be_loaded_give_503_so_nami_retries(): void
     {
         Cache::flush();
