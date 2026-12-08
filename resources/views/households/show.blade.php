@@ -33,11 +33,11 @@
     <article class="card"><div class="metric">{{ $members->count() }}</div><div class="metric-label">Family members</div></article>
 </section>
 
-@include('households.partials.overview-styles')
-<div data-live="doors">@include('households.partials.doors', ['limit' => 5])</div>
-
 @include('households.partials.insights-styles')
 <div data-live="insights">@include('households.partials.insights')</div>
+
+@include('households.partials.overview-styles')
+<div data-live="doors">@include('households.partials.doors', ['limit' => 5])</div>
 
 <div data-live="zones">@include('households.partials.zones')</div>
 <div data-live="timeline">@include('households.partials.timeline')</div>
