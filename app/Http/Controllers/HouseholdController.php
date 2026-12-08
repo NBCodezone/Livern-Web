@@ -3,8 +3,8 @@
 namespace App\Http\Controllers;
 
 use App\Http\Requests\AlertRulesRequest;
+use App\Http\Requests\LinkNamiPlaceRequest;
 use App\Models\Household;
-use App\Models\NamiPlaceRegistration;
 use App\Services\ActivityService;
 use App\Services\DeviceOverviewService;
 use App\Services\InsightsService;
@@ -14,8 +14,6 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Validation\Rule;
-use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 
 class HouseholdController extends Controller
@@ -69,7 +67,9 @@ class HouseholdController extends Controller
         $timeline = $overview->timeline($household, $range);
         $doorData = $overview->doors($household);
         $role = request()->attributes->get('householdRole');
-        $events = $household->events()->with('device')->latest('occurred_at')->limit(30)->get();
+        $zoneNames = collect($zones)->pluck('name', 'id');
+        $events = $household->events()->with('device')->latest('occurred_at')->limit(5)->get();
+        $eventsTotal = $household->events()->count();
         $devices = $household->devices()->orderBy('name')->get();
         $members = $household->users()->orderBy('name')->get();
         $alerts = $household->alertRule;
@@ -77,12 +77,14 @@ class HouseholdController extends Controller
         $todayEventsCount = $today['event_count'];
         $hourly = $today['hourly_motion'];
         $daily = $activity->dailyMotionCounts($household, 7);
-        $recentAlerts = $household->alerts()->with('device')->latest('triggered_at')->limit(10)->get();
-        $placeChoices = $role === 'admin' ? NamiPlaceRegistration::availableFor(request()->user(), $household)->get() : collect();
+        $recentAlerts = $household->alerts()->with('device')->latest('triggered_at')->limit(5)->get();
+        $alertsTotal = $household->alerts()->count();
+        $openAlertsCount = $household->alerts()->whereNull('resolved_at')->where('type', '!=', 'daily_summary')->count();
 
         return view('households.show', compact(
-            'household', 'role', 'events', 'devices', 'members', 'alerts', 'todayEventsCount', 'hourly', 'daily', 'recentAlerts',
-            'zones', 'timeline', 'doorData', 'placeChoices', 'insightView', 'insightDate', 'insights', 'progress', 'needsLoading',
+            'household', 'role', 'events', 'eventsTotal', 'devices', 'members', 'alerts', 'todayEventsCount', 'hourly', 'daily',
+            'recentAlerts', 'alertsTotal', 'openAlertsCount', 'zones', 'zoneNames', 'timeline', 'doorData', 'insightView',
+            'insightDate', 'insights', 'progress', 'needsLoading',
         ));
     }
 
@@ -127,21 +129,9 @@ class HouseholdController extends Controller
         return back()->with('status', 'Alert settings saved. Alerts are checked every minute and sent to all household members.');
     }
 
-    public function linkNami(Request $request, Household $household, NamiIntegrationService $integration): RedirectResponse
+    public function linkNami(LinkNamiPlaceRequest $request, Household $household, NamiIntegrationService $integration): RedirectResponse
     {
-        abort_unless($request->attributes->get('householdRole') === 'admin', 403);
-        $data = $request->validate([
-            'place_id' => [
-                'required', 'string', 'max:120',
-                Rule::unique('nami_places', 'place_id')->ignore($household->id, 'household_id'),
-            ],
-        ], ['place_id.unique' => 'This Nami Place is already linked to another household.']);
-
-        // Staff may link any Place ID; everyone else picks one LIVERN registered for them.
-        if (! $request->user()->is_staff
-            && ! NamiPlaceRegistration::availableFor($request->user(), $household)->where('place_id', $data['place_id'])->exists()) {
-            throw ValidationException::withMessages(['place_id' => 'Choose a Nami Place registered for your account.']);
-        }
+        $data = $request->validated();
 
         $integration->linkPlace($household, $data['place_id']);
         $sync = $integration->syncIfStale($household->fresh(), 0);

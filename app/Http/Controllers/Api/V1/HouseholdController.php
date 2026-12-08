@@ -4,12 +4,15 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Http\Requests\AlertRulesRequest;
+use App\Http\Requests\CreateNamiPlaceRequest;
+use App\Http\Requests\LinkNamiPlaceRequest;
 use App\Http\Resources\AlertResource;
 use App\Http\Resources\DeviceResource;
 use App\Http\Resources\EventResource;
 use App\Http\Resources\HouseholdResource;
 use App\Models\AlertRule;
 use App\Models\Household;
+use App\Models\NamiPlaceRegistration;
 use App\Services\ActivityService;
 use App\Services\DeviceOverviewService;
 use App\Services\InsightsService;
@@ -20,6 +23,8 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Throwable;
 
 /** Household data for the mobile apps. Every {household} route is limited to its members. */
 class HouseholdController extends Controller
@@ -177,6 +182,91 @@ class HouseholdController extends Controller
         ]);
 
         return response()->json($this->rulesPayload($rule));
+    }
+
+    /**
+     * Nami Places the admin may link to this household: the ones LIVERN registered for their
+     * account that no other household uses. Staff may also link any Place ID by hand.
+     */
+    public function namiPlaces(Request $request, Household $household): JsonResponse
+    {
+        abort_unless($request->attributes->get('householdRole') === 'admin', 403);
+
+        return response()->json([
+            'linked_place_id' => $household->namiPlace?->place_id,
+            'can_link_any_place_id' => (bool) $request->user()->is_staff,
+            'data' => NamiPlaceRegistration::availableFor($request->user(), $household)->get()
+                ->map(fn (NamiPlaceRegistration $registration): array => [
+                    'place_id' => $registration->place_id,
+                    'label' => $registration->label,
+                ]),
+        ]);
+    }
+
+    /** Link a Nami Place (admin only), then sync at once so devices and activity appear. */
+    public function linkNami(LinkNamiPlaceRequest $request, Household $household, NamiIntegrationService $integration): JsonResponse
+    {
+        $integration->linkPlace($household, $request->validated('place_id'));
+        $sync = $integration->syncIfStale($household->fresh(), 0);
+
+        return response()->json([
+            'household' => new HouseholdResource($household->fresh('namiPlace')),
+            'sync' => $sync,
+            'progress' => $integration->progress($household->fresh()),
+        ]);
+    }
+
+    /** Create a new Nami Place for a household without one (admin only), then sync so it shows at once. */
+    public function createNamiPlace(CreateNamiPlaceRequest $request, Household $household, NamiIntegrationService $integration): JsonResponse
+    {
+        try {
+            $integration->createPlace($household, $request->user(), $request->placeDetails());
+        } catch (Throwable $exception) {
+            Log::warning('Creating a Nami Place failed', ['household_id' => $household->id, 'error' => $exception->getMessage()]);
+
+            return response()->json(['message' => 'Nami could not create the place right now. Please try again in a few minutes.'], 502);
+        }
+        $sync = $integration->syncIfStale($household->fresh(), 0);
+
+        return response()->json([
+            'household' => new HouseholdResource($household->fresh('namiPlace')),
+            'sync' => $sync,
+            'progress' => $integration->progress($household->fresh()),
+        ], 201);
+    }
+
+    /** A Nami Setup App link and code for pairing devices (admin only). Valid about 5 minutes. */
+    public function pairingLink(Request $request, Household $household, NamiIntegrationService $integration): JsonResponse
+    {
+        abort_unless($request->attributes->get('householdRole') === 'admin', 403);
+        if (! $household->namiPlace) {
+            return response()->json(['message' => 'Create or link a Nami Place first.'], 422);
+        }
+
+        try {
+            return response()->json($integration->pairingLink($household));
+        } catch (Throwable $exception) {
+            Log::warning('Creating a Nami pairing link failed', ['household_id' => $household->id, 'error' => $exception->getMessage()]);
+
+            return response()->json(['message' => 'Nami could not create a pairing link right now. Please try again in a few minutes.'], 502);
+        }
+    }
+
+    /**
+     * Live polling for an open screen (every 10–15 seconds): refreshes from Nami when the data
+     * is over 30 seconds old and returns a version that changes whenever the data does, so the
+     * app reloads the household only when something changed. fill=1 loads history faster
+     * while the first-time loading screen is shown.
+     */
+    public function live(Request $request, Household $household, NamiIntegrationService $integration): JsonResponse
+    {
+        $isFilling = $request->boolean('fill') && ! $integration->progress($household)['history_complete'];
+        $sync = $isFilling
+            ? $integration->syncIfStale($household, 0, NamiIntegrationService::LOADING_HISTORY_DAYS)
+            : $integration->syncIfStale($household, NamiIntegrationService::LIVE_SYNC_AFTER_SECONDS);
+
+        return response()->json(['version' => $household->fresh()->liveVersion()] + $sync
+            + ['progress' => $integration->progress($household->fresh())]);
     }
 
     public function invite(Request $request, Household $household, InvitationService $invitations): JsonResponse

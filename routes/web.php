@@ -4,6 +4,8 @@ use App\Http\Controllers\AdminController;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\HouseholdController;
+use App\Http\Controllers\HouseholdListController;
+use App\Http\Controllers\HouseholdManageController;
 use App\Http\Controllers\NamiConsoleController;
 use Illuminate\Support\Facades\Route;
 
@@ -53,6 +55,21 @@ Route::middleware('auth')->group(function (): void {
             ->middleware(['household.member', 'throttle:30,1'])->name('households.nami.auto-sync');
         Route::post('/households/{household}/nami/sync', [HouseholdController::class, 'syncNami'])
             ->middleware('household.member')->name('households.nami.sync');
+
+        // Management pages (dashboard menu) and the full lists behind "Show more".
+        Route::middleware('household.member')->prefix('/households/{household}')->name('households.')->group(function (): void {
+            Route::get('/manage/sensors', [HouseholdManageController::class, 'sensors'])->name('manage.sensors');
+            Route::get('/manage/family', [HouseholdManageController::class, 'family'])->name('manage.family');
+            Route::get('/manage/alerts', [HouseholdManageController::class, 'alerts'])->name('manage.alerts');
+            Route::post('/nami/create', [HouseholdManageController::class, 'createPlace'])
+                ->middleware('throttle:5,1')->name('nami.create');
+            Route::post('/nami/pairing-link', [HouseholdManageController::class, 'pairingLink'])
+                ->middleware('throttle:10,1')->name('nami.pair');
+            Route::get('/all/activity', [HouseholdListController::class, 'activity'])->name('all.activity');
+            Route::get('/all/alerts', [HouseholdListController::class, 'alerts'])->name('all.alerts');
+            Route::get('/all/devices', [HouseholdListController::class, 'devices'])->name('all.devices');
+            Route::get('/all/door-history', [HouseholdListController::class, 'doorHistory'])->name('all.door-history');
+        });
         Route::middleware('super.admin')->prefix('super-admin')->group(function (): void {
             Route::get('/nami', [NamiConsoleController::class, 'show'])->name('super-admin.nami');
             Route::match(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'], '/nami/proxy', [NamiConsoleController::class, 'proxy'])

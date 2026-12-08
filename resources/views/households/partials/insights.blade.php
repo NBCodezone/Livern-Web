@@ -79,7 +79,7 @@
                         <table>
                             <thead><tr><th>Door</th><th>Opened</th><th>Closed</th><th>Open for</th><th>Recorded by</th></tr></thead>
                             <tbody>
-                            @foreach($doorHistory as $row)
+                            @foreach(array_reverse(array_slice($doorHistory, -5)) as $row)
                                 <tr>
                                     <td><strong>{{ $row['door'] }}</strong></td>
                                     <td>{{ $row['opened'] ?? 'Before recording' }}</td>
@@ -91,6 +91,10 @@
                             </tbody>
                         </table>
                     </div>
+                    @include('households.partials.show-more', [
+                        'href' => route('households.all.door-history', [$household, 'date' => $insights['date'] ?? null]),
+                        'total' => count($doorHistory),
+                    ])
                 @endif
             </div>
             <p class="ins-note">Nami keeps no door history, so LIVERN saves every open and close it receives{{ $doorSince ? ' (recorded since '.\Carbon\Carbon::parse($doorSince)->format('j M Y H:i').')' : '' }}: instantly from the Nami webhook once it is registered, otherwise from the sync every {{ $syncMinutes === 1 ? 'minute' : $syncMinutes.' minutes' }}, which can miss a door that opens and closes between two syncs. Earlier days show "Not recorded yet".</p>

@@ -4,9 +4,13 @@ namespace Tests\Feature;
 
 use App\Models\Household;
 use App\Models\HouseholdEvent;
+use App\Models\NamiPlace;
+use App\Models\NamiPlaceRegistration;
 use App\Models\User;
 use Illuminate\Auth\Notifications\VerifyEmail;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\URL;
 use Laravel\Sanctum\Sanctum;
@@ -137,6 +141,88 @@ class MobileApiTest extends TestCase
         $other = User::factory()->unverified()->create();
         $bad = URL::temporarySignedRoute('verification.verify', now()->addHour(), ['id' => $other->id, 'hash' => sha1('wrong')]);
         $this->get($bad)->assertForbidden();
+    }
+
+    public function test_admin_lists_only_their_unlinked_nami_places_and_viewers_cannot(): void
+    {
+        [$admin, $household] = $this->userWithHousehold('Places home');
+        [, $otherHousehold] = $this->userWithHousehold('Other home');
+        NamiPlaceRegistration::create(['place_id' => '700', 'label' => 'My cabin', 'user_id' => $admin->id]);
+        NamiPlaceRegistration::create(['place_id' => '701', 'label' => 'Linked elsewhere', 'user_id' => $admin->id]);
+        NamiPlaceRegistration::create(['place_id' => '702', 'label' => 'Someone else', 'user_id' => User::factory()->create()->id]);
+        NamiPlace::create(['household_id' => $otherHousehold->id, 'place_id' => '701', 'access_token' => 'x']);
+        $viewer = User::factory()->create();
+        $household->users()->attach($viewer, ['role' => 'viewer']);
+
+        Sanctum::actingAs($admin);
+        $this->getJson("/api/v1/households/{$household->id}/nami/places")
+            ->assertOk()
+            ->assertExactJson([
+                'linked_place_id' => null,
+                'can_link_any_place_id' => false,
+                'data' => [['place_id' => '700', 'label' => 'My cabin']],
+            ]);
+
+        Sanctum::actingAs($viewer);
+        $this->getJson("/api/v1/households/{$household->id}/nami/places")->assertForbidden();
+    }
+
+    public function test_admin_links_a_registered_nami_place_through_the_api(): void
+    {
+        Cache::flush();
+        config(['nami.client_id' => 'id', 'nami.client_secret' => 'secret']);
+        Http::fake([
+            'https://app.nami.surf/oauth/token' => Http::response(['access_token' => 'svc', 'expires_in' => 3600]),
+            'https://mangahume.nami.surf/commissioningv1/places/555' => Http::response([
+                'place_id' => '555', 'access_token' => 'place-token', 'expires_in' => 86400,
+            ]),
+        ]);
+        [$admin, $household] = $this->userWithHousehold('Link home');
+        NamiPlaceRegistration::create(['place_id' => '555', 'label' => 'Home', 'user_id' => $admin->id]);
+
+        Sanctum::actingAs($admin);
+        $this->postJson("/api/v1/households/{$household->id}/nami", ['place_id' => '555'])
+            ->assertOk()
+            ->assertJsonPath('household.nami_connected', true)
+            ->assertJsonPath('progress.linked', true);
+
+        $this->assertSame('555', $household->namiPlace()->firstOrFail()->place_id);
+    }
+
+    public function test_linking_rejects_unregistered_places_and_viewers(): void
+    {
+        Http::fake();
+        [$admin, $household] = $this->userWithHousehold('Guarded home');
+        NamiPlaceRegistration::create(['place_id' => '800', 'label' => 'Not mine', 'user_id' => User::factory()->create()->id]);
+        $viewer = User::factory()->create();
+        $household->users()->attach($viewer, ['role' => 'viewer']);
+
+        Sanctum::actingAs($admin);
+        $this->postJson("/api/v1/households/{$household->id}/nami", ['place_id' => '800'])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['place_id' => 'Choose a Nami Place registered for your account.']);
+
+        Sanctum::actingAs($viewer);
+        $this->postJson("/api/v1/households/{$household->id}/nami", ['place_id' => '800'])->assertForbidden();
+
+        $this->assertNull($household->namiPlace()->first());
+        Http::assertNothingSent();
+    }
+
+    public function test_live_poll_returns_a_version_and_progress_for_members_only(): void
+    {
+        [$user, $household] = $this->userWithHousehold('Live home');
+        [$outsider] = $this->userWithHousehold('Outside home');
+
+        Sanctum::actingAs($user);
+        $this->postJson("/api/v1/households/{$household->id}/live")
+            ->assertOk()
+            ->assertJsonPath('reason', 'not_linked')
+            ->assertJsonPath('progress.linked', false)
+            ->assertJsonStructure(['version', 'synced', 'progress' => ['history_complete', 'devices']]);
+
+        Sanctum::actingAs($outsider);
+        $this->postJson("/api/v1/households/{$household->id}/live")->assertNotFound();
     }
 
     private function userWithHousehold(string $name): array

@@ -68,7 +68,7 @@ class NamiPlaceSelectionTest extends TestCase
         NamiPlaceRegistration::create(['place_id' => '700', 'label' => 'My cabin', 'user_id' => $admin->id]);
         NamiPlaceRegistration::create(['place_id' => '701', 'label' => 'Someone else', 'user_id' => $other->id]);
 
-        $this->actingAs($admin)->get(route('households.show', $household))
+        $this->actingAs($admin)->get(route('households.manage.sensors', $household))
             ->assertOk()
             ->assertSee('Choose your Nami Place')
             ->assertSee('My cabin')
@@ -80,7 +80,7 @@ class NamiPlaceSelectionTest extends TestCase
     {
         $admin = User::factory()->create();
 
-        $this->actingAs($admin)->get(route('households.show', $this->household($admin)))
+        $this->actingAs($admin)->get(route('households.manage.sensors', $this->household($admin)))
             ->assertOk()->assertSee('No Nami Place is registered for your account yet');
     }
 
@@ -109,7 +109,7 @@ class NamiPlaceSelectionTest extends TestCase
         NamiPlaceRegistration::create(['place_id' => '900', 'label' => 'Shared ID', 'user_id' => $admin->id]);
         NamiPlace::create(['household_id' => $first->id, 'place_id' => '900', 'access_token' => 'x']);
 
-        $this->actingAs($admin)->get(route('households.show', $second))->assertDontSee('Shared ID');
+        $this->actingAs($admin)->get(route('households.manage.sensors', $second))->assertDontSee('Shared ID');
         $this->actingAs($admin)->post(route('households.nami.link', $second), ['place_id' => '900'])
             ->assertSessionHasErrors('place_id');
         Http::assertNothingSent();
@@ -148,7 +148,7 @@ class NamiPlaceSelectionTest extends TestCase
         $staff = User::factory()->create(['is_staff' => true]);
         $household = $this->household($staff);
 
-        $this->actingAs($staff)->get(route('households.show', $household))->assertSee('Staff: link by Place ID');
+        $this->actingAs($staff)->get(route('households.manage.sensors', $household))->assertSee('Staff: link by Place ID');
         $this->actingAs($staff)->post(route('households.nami.link', $household), ['place_id' => '42'])
             ->assertRedirect()->assertSessionHasNoErrors();
     }

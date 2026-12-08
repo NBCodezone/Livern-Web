@@ -6,8 +6,10 @@ use App\Models\Device;
 use App\Models\Household;
 use App\Models\HouseholdEvent;
 use App\Models\NamiPlace;
+use App\Models\NamiPlaceRegistration;
 use App\Models\RestEvent;
 use App\Models\RestInsight;
+use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -31,6 +33,110 @@ class NamiIntegrationService
                 'token_expires_at' => now()->addSeconds((int) ($credentials['expires_in'] ?? 86400)),
             ],
         );
+    }
+
+    /**
+     * Create a new Nami Place for the household, link it, and register it to the user who created it.
+     *
+     * @param  array{place_name: string, zone_name: string, room_name: string}  $details
+     */
+    public function createPlace(Household $household, User $user, array $details): NamiPlace
+    {
+        $credentials = $this->client->createPlace($details + ['time_zone' => $household->time_zone]);
+        $placeId = $credentials['place_id'] ?? $credentials['id'] ?? null;
+        if ($placeId === null || $placeId === '') {
+            $place = $this->client->place($credentials['access_token']);
+            $placeId = $place['id'] ?? $place['place_id'] ?? null;
+        }
+        if ($placeId === null || $placeId === '') {
+            throw new RuntimeException('Nami created the Place but did not return its Place ID.');
+        }
+        $placeId = (string) $placeId;
+
+        return DB::transaction(function () use ($household, $user, $details, $credentials, $placeId): NamiPlace {
+            NamiPlaceRegistration::updateOrCreate(
+                ['place_id' => $placeId],
+                ['label' => $details['place_name'], 'user_id' => $user->id, 'created_by' => $user->id],
+            );
+
+            return NamiPlace::updateOrCreate(
+                ['household_id' => $household->id],
+                [
+                    'place_id' => $placeId,
+                    'name' => $details['place_name'],
+                    'time_zone' => $household->time_zone,
+                    'access_token' => $credentials['access_token'],
+                    'refresh_token' => $credentials['refresh_token'] ?? null,
+                    'token_expires_at' => now()->addSeconds((int) ($credentials['expires_in'] ?? 86400)),
+                ],
+            );
+        });
+    }
+
+    /**
+     * A Nami Setup App link and code for pairing devices with the household's Place. Valid about 5 minutes.
+     *
+     * @return array{code: ?string, url: ?string, expires_at: string, expires_in: int}
+     */
+    public function pairingLink(Household $household): array
+    {
+        $place = $household->namiPlace;
+        if (! $place) {
+            throw new RuntimeException('This household has no linked Nami Place.');
+        }
+        $this->refreshTokenIfDue($place);
+
+        $config = $this->client->commissioningConfig();
+        $profiles = collect($config['profiles'] ?? [])->filter(fn ($profile): bool => is_array($profile) && ! empty($profile['id']));
+        $customerProfile = $profiles->first(
+            fn (array $profile): bool => (bool) preg_match('/customer|end.?user|consumer/i', $profile['id'].' '.($profile['name'] ?? '')),
+        );
+        $profileId = config('nami.setup_profile_id') ?: ($customerProfile ?? $profiles->first())['id'] ?? null;
+        $redirectUri = config('nami.setup_redirect_uri')
+            ?: collect($config['redirect_uris'] ?? [])->first(fn ($uri): bool => is_string($uri) && $uri !== '');
+        if (! $profileId || ! $redirectUri) {
+            throw new RuntimeException('Nami returned no Setup App profile or return link for this client.');
+        }
+
+        $session = $this->client->sessionCode($place->access_token, (string) $profileId, (string) $redirectUri);
+        $url = $session['setup_app_url'] ?? $session['url'] ?? null;
+        if (empty($session['code']) && ! is_string($url)) {
+            throw new RuntimeException('Nami did not return a setup code.');
+        }
+        $expiresIn = max(60, (int) ($session['expires_in'] ?? 300));
+
+        // Newly paired devices must show on the next sync: read the topology again instead of the cached one.
+        Cache::forget('nami-topology:'.$place->id);
+
+        return [
+            'code' => isset($session['code']) ? (string) $session['code'] : null,
+            'url' => is_string($url) ? $url : null,
+            'expires_at' => now()->addSeconds($expiresIn)->toIso8601String(),
+            'expires_in' => $expiresIn,
+        ];
+    }
+
+    /** Place tokens last about a day: get a new one when it ends within 10 minutes (one request at a time). */
+    private function refreshTokenIfDue(NamiPlace $place): void
+    {
+        if ($place->token_expires_at && $place->token_expires_at->gt(now()->addMinutes(10))) {
+            return;
+        }
+
+        Cache::lock('nami-place-refresh:'.$place->id, 30)->block(10, function () use ($place): void {
+            $place->refresh();
+            if ($place->token_expires_at && $place->token_expires_at->gt(now()->addMinutes(10))) {
+                return;
+            }
+
+            $credentials = $this->client->linkPlace($place->place_id);
+            $place->update([
+                'access_token' => $credentials['access_token'],
+                'refresh_token' => $credentials['refresh_token'] ?? $place->refresh_token,
+                'token_expires_at' => now()->addSeconds((int) ($credentials['expires_in'] ?? 86400)),
+            ]);
+        });
+        $place->refresh();
     }
 
     /** Data older than this is refreshed automatically when someone signs in or opens a page. */
@@ -296,22 +402,7 @@ class NamiIntegrationService
             throw new RuntimeException('This household has no linked Nami Place.');
         }
 
-        if (! $place->token_expires_at || $place->token_expires_at->lte(now()->addMinutes(10))) {
-            Cache::lock('nami-place-refresh:'.$place->id, 30)->block(10, function () use ($place): void {
-                $place->refresh();
-                if ($place->token_expires_at && $place->token_expires_at->gt(now()->addMinutes(10))) {
-                    return;
-                }
-
-                $credentials = $this->client->linkPlace($place->place_id);
-                $place->update([
-                    'access_token' => $credentials['access_token'],
-                    'refresh_token' => $credentials['refresh_token'] ?? $place->refresh_token,
-                    'token_expires_at' => now()->addSeconds((int) ($credentials['expires_in'] ?? 86400)),
-                ]);
-            });
-            $place->refresh();
-        }
+        $this->refreshTokenIfDue($place);
 
         $accessToken = $place->access_token;
         $isBackfill = $from !== null;
@@ -326,6 +417,9 @@ class NamiIntegrationService
             Cache::put($topologyKey, $topology, now()->addMinutes(10));
         }
         $deviceMap = $this->flattenDevices($topology);
+        if ($deviceMap === []) {
+            $deviceMap = $this->knownDevices($household, $topologyKey);
+        }
         $sensingKey = 'nami-sensing:'.$place->id;
         $cachedSensing = Cache::get($sensingKey);
 
@@ -407,7 +501,8 @@ class NamiIntegrationService
                     // Keep the last known state when Nami could not report it this time.
                     'online' => $online ?? $device->online,
                     'state' => $newState ?? $device->state,
-                    'state_checked_at' => now(),
+                    // "Checked" only when Nami really reported this device, so stale data never looks fresh.
+                    'state_checked_at' => ! empty($state['success']) ? now() : $device->state_checked_at,
                 ])->save();
                 if ($before !== null && ! empty($state['success'])) {
                     $this->recordStateChanges($device, $before, $online, $newState);
@@ -529,6 +624,36 @@ class NamiIntegrationService
             'sensitivity' => $sensitivity[(string) $z['id']] ?? null,
             'rooms' => collect($z['rooms'] ?? [])->map(fn ($r) => ['id' => (string) ($r['id'] ?? ''), 'name' => $r['name'] ?? 'Room', 'type' => $r['type'] ?? null])->values()->all(),
         ])->values()->all();
+    }
+
+    /**
+     * Nami sometimes returns a topology without devices. Door and online history depends on
+     * reading every device's state each sync, so keep reading the devices this household
+     * already has (with their saved zone and room) instead of silently skipping them.
+     * The empty topology is not cached, so the next sync asks Nami again.
+     *
+     * @return array<string, array{id: string, name: ?string, type: ?string, zone_id: ?string, zone_name: ?string, room_name: ?string}>
+     */
+    private function knownDevices(Household $household, string $topologyKey): array
+    {
+        $devices = $household->devices()->get();
+        if ($devices->isEmpty()) {
+            return [];
+        }
+        Cache::forget($topologyKey);
+        Log::warning('Nami topology returned no devices; reading the known devices instead', [
+            'household_id' => $household->id,
+            'known_devices' => $devices->count(),
+        ]);
+
+        return $devices->mapWithKeys(fn (Device $device): array => [(string) $device->external_id => [
+            'id' => (string) $device->external_id,
+            'name' => $device->name,
+            'type' => $device->type,
+            'zone_id' => $device->zone_external_id,
+            'zone_name' => $device->zone_name,
+            'room_name' => $device->room_name,
+        ]])->all();
     }
 
     private function flattenDevices(array $topology): array

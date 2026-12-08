@@ -27,6 +27,54 @@ class NamiClient
         return $response;
     }
 
+    /**
+     * Create a new Place owned by this LIVERN client. Nami answers with the Place's access token.
+     *
+     * @param  array{place_name: string, zone_name: string, room_name: string, time_zone: string}  $place
+     * @return array{access_token: string, expires_in?: int, refresh_token?: string, place_id?: int|string, id?: int|string}
+     */
+    public function createPlace(array $place): array
+    {
+        $response = $this->request()
+            ->withToken($this->serviceToken())
+            ->post($this->apiUrl('/commissioningv1/places'), $place)
+            ->throw()
+            ->json();
+
+        if (! is_array($response) || empty($response['access_token'])) {
+            throw new RuntimeException('Nami did not return an access token for the new Place.');
+        }
+
+        return $response;
+    }
+
+    /**
+     * Setup App profiles and allowed return links. They rarely change, so they are kept for an hour.
+     *
+     * @return array{profiles?: list<array{id: string, name?: string}>, redirect_uris?: list<string>}
+     */
+    public function commissioningConfig(): array
+    {
+        return Cache::remember('nami.commissioning_config', now()->addHour(), fn (): array => (array) $this->request()
+            ->withToken($this->serviceToken())
+            ->get($this->apiUrl('/commissioningv1/config'))
+            ->throw()
+            ->json());
+    }
+
+    /**
+     * A short-lived (about 5 minutes) code and link that opens the Nami Setup App to pair devices with the Place.
+     *
+     * @return array{code?: string, setup_app_url?: string, url?: string, expires_in?: int}
+     */
+    public function sessionCode(string $accessToken, string $profileId, string $redirectUri): array
+    {
+        return (array) $this->placeRequest($accessToken)
+            ->post($this->apiUrl('/commissioningv1/session-codes'), ['profile_id' => $profileId, 'redirect_uri' => $redirectUri])
+            ->throw()
+            ->json();
+    }
+
     public function place(string $accessToken): array
     {
         return $this->placeRequest($accessToken)->get($this->apiUrl('/v1/place'))->throw()->json();

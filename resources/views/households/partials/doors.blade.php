@@ -1,4 +1,9 @@
-{{-- Doors and devices: current state of every sensor. --}}
+{{-- Doors and devices: current state of every sensor. Optional $limit: show at most this many of each (dashboard). --}}
+@php
+    $limit ??= null;
+    $shownDoors = $limit ? array_slice($doorData['doors'], 0, $limit) : $doorData['doors'];
+    $shownOthers = $limit ? array_slice($doorData['others'], 0, $limit) : $doorData['others'];
+@endphp
 <section class="card" style="margin-bottom:18px">
     <div class="section-head">
         <h2 style="margin:0">Doors &amp; devices
@@ -10,7 +15,7 @@
     @else
         @if($doorData['doors'] !== [])
             <div class="zone-grid">
-                @foreach($doorData['doors'] as $door)
+                @foreach($shownDoors as $door)
                     @php
                         $state = $door['open'] === true ? ['warn', '◧', 'Open'] : ($door['open'] === false ? ['good', '■', 'Closed'] : ['neutral', '?', 'Unknown']);
                     @endphp
@@ -27,6 +32,7 @@
                             <span>Where</span><b>{{ $door['where'] ?? '–' }}</b>
                             <span>Battery</span><b>{{ $door['low_battery'] === true ? 'Low – replace soon' : ($door['low_battery'] === false ? 'OK' : '–') }}</b>
                             <span>Changed</span><b>{{ $door['changed_at'] ? \Carbon\Carbon::parse($door['changed_at'])->diffForHumans() : 'not seen yet' }}</b>
+                            <span>Checked</span><b>{{ $door['checked_at'] ? \Carbon\Carbon::parse($door['checked_at'])->diffForHumans() : 'not yet' }}</b>
                             <span>Device ID</span><b>{{ $door['external_id'] }}</b>
                         </div>
                     </article>
@@ -41,7 +47,7 @@
                 <table>
                     <thead><tr><th>Other devices</th><th>Type</th><th>Where</th><th>Online</th><th>State</th></tr></thead>
                     <tbody>
-                    @foreach($doorData['others'] as $device)
+                    @foreach($shownOthers as $device)
                         <tr>
                             <td><strong>{{ $device['name'] }}</strong><br><small class="muted">{{ $device['external_id'] }}</small></td>
                             <td>{{ $device['type'] }}</td>
@@ -62,6 +68,13 @@
                     </tbody>
                 </table>
             </div>
+        @endif
+        @if($limit)
+            @include('households.partials.show-more', [
+                'href' => route('households.all.devices', $household),
+                'total' => count($doorData['doors']) + count($doorData['others']),
+                'shown' => count($shownDoors) + count($shownOthers),
+            ])
         @endif
     @endif
 </section>

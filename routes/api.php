@@ -36,6 +36,11 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
                 Route::get('/activity', [HouseholdController::class, 'activity'])->name('activity');
                 Route::get('/timeline', [HouseholdController::class, 'timeline'])->name('timeline');
                 Route::post('/sync', [HouseholdController::class, 'sync'])->middleware('throttle:30,1')->name('sync');
+                Route::post('/live', [HouseholdController::class, 'live'])->middleware('throttle:60,1')->name('live');
+                Route::get('/nami/places', [HouseholdController::class, 'namiPlaces'])->name('nami.places');
+                Route::post('/nami', [HouseholdController::class, 'linkNami'])->middleware('throttle:10,1')->name('nami.link');
+                Route::post('/nami/create', [HouseholdController::class, 'createNamiPlace'])->middleware('throttle:5,1')->name('nami.create');
+                Route::post('/nami/pairing-link', [HouseholdController::class, 'pairingLink'])->middleware('throttle:10,1')->name('nami.pair');
                 Route::get('/insights', [HouseholdController::class, 'insights'])->name('insights');
                 Route::get('/alerts', [HouseholdController::class, 'alerts'])->name('alerts');
                 Route::get('/alert-rules', [HouseholdController::class, 'alertRules'])->name('alert-rules');

@@ -146,6 +146,41 @@ class DeviceOverviewTest extends TestCase
         $this->assertTrue($household->devices()->first()->state['open']);
     }
 
+    public function test_sync_keeps_reading_known_doors_when_topology_returns_no_devices(): void
+    {
+        NamiPlace::create([
+            'household_id' => $this->household->id, 'place_id' => 'p1',
+            'access_token' => 'place-token', 'token_expires_at' => now()->addDay(),
+        ]);
+        $checkedAt = now()->subHours(5)->startOfSecond();
+        $door = $this->device('c1', 'Front door', 'ContactSwitch', ['open' => false], true);
+        $door->forceFill(['state_checked_at' => $checkedAt])->save();
+        $doorState = ['success' => true, 'online' => true, 'state' => ['open' => true]];
+        Http::fake(function ($request) use (&$doorState) {
+            return match (parse_url($request->url(), PHP_URL_PATH)) {
+                '/v1/place' => Http::response(['name' => 'P', 'zones' => []]),
+                '/v1/topology' => Http::response(['zones' => [['id' => 'z1', 'name' => 'Ground Floor', 'devices' => [], 'rooms' => []]]]),
+                '/v1/devices' => Http::response(['devices' => ['c1' => $doorState]]),
+                default => Http::response(['events' => []]),
+            };
+        });
+
+        $service = app(NamiIntegrationService::class);
+        $service->sync($this->household->fresh());
+
+        $door->refresh();
+        $this->assertTrue($door->state['open']);
+        $this->assertTrue($door->state_checked_at->isAfter($checkedAt));
+        $this->assertSame(['door_open'], $this->household->events()->pluck('event_type')->all());
+
+        // Nami cannot reach the door: the last check time stays, so the app does not show stale data as fresh.
+        $lastChecked = $door->state_checked_at;
+        $this->travel(10)->minutes();
+        $doorState = ['success' => false];
+        $service->sync($this->household->fresh());
+        $this->assertTrue($door->fresh()->state_checked_at->equalTo($lastChecked));
+    }
+
     public function test_demo_command_fills_every_section(): void
     {
         $user = User::factory()->create();

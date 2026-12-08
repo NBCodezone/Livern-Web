@@ -15,6 +15,10 @@ return [
     // Days of past motion history loaded automatically (Nami keeps about 90).
     'history_days' => (int) env('NAMI_HISTORY_DAYS', 30),
     // Optional external copy of the test dashboard (local PC only). Leave empty in production.
+    // Device pairing links (Nami Setup App). Empty: the end-customer profile and the first allowed return link.
+    'setup_profile_id' => env('NAMI_SETUP_PROFILE_ID'),
+    'setup_redirect_uri' => env('NAMI_SETUP_REDIRECT_URI'),
+
     'test_dashboard_url' => env('NAMI_TEST_DASHBOARD_URL'),
 
     // Super admin Nami console (hosted test dashboard) and its server-side proxy.
